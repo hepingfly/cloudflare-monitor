@@ -1,0 +1,10 @@
+{
+  "id": "cloudflare-monitor",
+  "name": "Cloudflare Monitor",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "在 Obsidian 中实时监控 Cloudflare 账号与域名流量、Web Analytics、Workers/Durable Objects 用量及官方账单费用。",
+  "author": "Custom Plugin (inspired by miantiao-me/cloudflare.bar)",
+  "authorUrl": "https://github.com/miantiao-me/cloudflare.bar",
+  "isDesktopOnly": false
+}
