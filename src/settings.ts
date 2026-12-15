@@ -1,4 +1,5 @@
-import { App, Notice, PluginSettingTab, Setting } from "obsidian";
+import { App, PluginSettingTab, Setting } from "obsidian";
+import { brand } from "./components";
 import { CloudflareApi } from "./api";
 import type CloudflareMonitorPlugin from "./main";
 import type { OpenLocation, Period, Plan, StatusBarMode } from "./types";
@@ -15,69 +16,109 @@ export class CloudflareMonitorSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    containerEl.createEl("h2", { text: "Cloudflare Monitor 设置" });
+    containerEl.addClass("cfm-settings");
+    const title = containerEl.createDiv({ cls: "cfm-settings-title" });
+    brand(title);
+    title.createEl("h2", { text: "Cloudflare Monitor" });
+    const connection = containerEl.createDiv({ cls: "cfm-connection" });
+    const heading = connection.createDiv({ cls: "cfm-connection-title" });
+    heading.createEl("strong", { text: "账号连接" });
+    heading.createEl("a", {
+      text: "创建 API Token ↗",
+      href: "https://dash.cloudflare.com/profile/api-tokens",
+      attr: { target: "_blank", rel: "noopener noreferrer" },
+    });
+    const setting = new Setting(connection)
+      .setName("只读 API Token")
+      .setDesc("Token 保存在当前仓库的插件配置中。请勿使用 Global API Key。");
+    const feedback = connection.createDiv({ cls: "cfm-feedback", attr: { role: "status" } });
+    const showMessage = (message: string, state = "") => {
+      feedback.textContent = message;
+      feedback.dataset.state = state;
+    };
+    const guide = connection.createEl("details", { cls: "cfm-settings-guide" });
+    guide.createEl("summary", { text: "需要哪些读取权限？" });
+    const permissions = [
+      ["必填", "Account Settings", "获取账号列表"],
+      ["必填", "Account Analytics", "查看流量、网站及 Workers 分析"],
+      ["可选", "Billing", "查看账单及存储额度"],
+      ["可选", "Workers Metadata", "获取部署数量和 Durable Objects 名称"],
+      ["可选", "Zone", "查看域名并切换详情"],
+      ["可选", "Zone Analytics", "查看域名缓存统计"],
+    ];
+    for (const [requirement, permission, description] of permissions) {
+      const row = guide.createDiv();
+      row.createSpan({ text: requirement });
+      row.createEl("strong", { text: permission });
+      row.createSpan({ text: description });
+    }
+    guide.createEl("p", {
+      text: "在 Cloudflare 中选择 Read 或 Metadata Read-only，资源范围选中要监控的账号和域名。",
+    });
 
-    // API Token
-    let tokenVisible = false;
-    let tokenInputEl: HTMLInputElement | null = null;
+    let tokenInput: HTMLInputElement;
+    setting.addText((text) => {
+      tokenInput = text.inputEl;
+      tokenInput.type = "password";
+      tokenInput.autocomplete = "off";
+      tokenInput.spellcheck = false;
+      tokenInput.setAttribute("aria-label", "Cloudflare 只读 API Token");
+      text.setPlaceholder("粘贴只读 API Token").setValue(this.plugin.settings.apiToken);
+    });
+    setting.addExtraButton((button) =>
+      button
+        .setIcon("eye")
+        .setTooltip("显示或隐藏 Token")
+        .onClick(() => {
+          const reveal = tokenInput.type === "password";
+          tokenInput.type = reveal ? "text" : "password";
+          button.setIcon(reveal ? "eye-off" : "eye");
+        }),
+    );
+    setting.addButton((button) => {
+      const updateAction = () => {
+        const token = tokenInput.value.trim();
+        const changed = token !== this.plugin.settings.apiToken;
+        button.setDisabled(!token && !changed);
+        button.setButtonText(!token && changed ? "确认清除" : changed ? "测试并保存" : "测试连接");
+        if (!changed) showMessage(token ? "已保存 Token，可测试账号访问权限。" : "连接后可直接在面板中查看数据。");
+        else showMessage(token ? "通过连接测试后才会保存。" : "清除后将断开此仓库的 Cloudflare 连接。");
+      };
+      updateAction();
+      tokenInput.addEventListener("input", updateAction);
+      tokenInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && tokenInput.value.trim()) button.buttonEl.click();
+      });
+      button.setCta().onClick(async () => {
+        const token = tokenInput.value.trim();
+        button.setDisabled(true).setButtonText(token ? "测试中…" : "清除中…");
+        tokenInput.disabled = true;
+        try {
+          const accounts = token ? await new CloudflareApi(token).listAccounts() : [];
+          if (token && !accounts.length) {
+            showMessage("没有可访问的账号，请检查 Account Resources 范围。", "error");
+            return;
+          }
+          if (token !== this.plugin.settings.apiToken) await this.plugin.changeToken(token);
+          else void this.plugin.refreshAllViews();
+          updateAction();
+          showMessage(
+            token ? `已连接 · ${accounts.map((account) => account.name).join("、")}` : "已断开连接",
+            "ok",
+          );
+        } catch (error) {
+          showMessage(error instanceof Error ? error.message : "连接失败，请检查 Token 后重试。", "error");
+        } finally {
+          tokenInput.disabled = false;
+          button.setDisabled(!token && !this.plugin.settings.apiToken);
+          button.setButtonText(
+            token === this.plugin.settings.apiToken ? "测试连接" : token ? "测试并保存" : "确认清除",
+          );
+        }
+      });
+    });
 
-    new Setting(containerEl)
-      .setName("Cloudflare 只读 API Token")
-      .setDesc("直接粘贴原始 Token（无需 Bearer 前缀，切勿使用 Global API Key）。")
-      .addText((text) => {
-        tokenInputEl = text.inputEl;
-        text.inputEl.type = "password";
-        text.inputEl.style.width = "260px";
-        text
-          .setPlaceholder("粘贴你的 Cloudflare API Token")
-          .setValue(this.plugin.settings.apiToken)
-          .onChange(async (value) => {
-            this.plugin.settings.apiToken = value.trim();
-            this.plugin.api.setToken(this.plugin.settings.apiToken);
-            await this.plugin.saveSettings();
-          });
-      })
-      .addExtraButton((btn) =>
-        btn
-          .setIcon("eye")
-          .setTooltip("显示/隐藏 Token")
-          .onClick(() => {
-            tokenVisible = !tokenVisible;
-            if (tokenInputEl) {
-              tokenInputEl.type = tokenVisible ? "text" : "password";
-            }
-          }),
-      )
-      .addButton((btn) =>
-        btn
-          .setButtonText("测试连接")
-          .onClick(async () => {
-            const raw = this.plugin.settings.apiToken.trim();
-            if (!raw) {
-              new Notice("请先输入 Cloudflare API Token");
-              return;
-            }
-            btn.setDisabled(true);
-            btn.setButtonText("测试中...");
-            try {
-              const testApi = new CloudflareApi(raw);
-              const accounts = await testApi.listAccounts();
-              if (accounts.length > 0) {
-                new Notice(`连接成功！检测到 ${accounts.length} 个账号：${accounts.map((a) => a.name).join("、")}`);
-                await this.plugin.refreshAllViews();
-              } else {
-                new Notice("Token 有效，但未检测到可访问账号，请检查 Account Resources 范围。");
-              }
-            } catch (e) {
-              const msg = e instanceof Error ? e.message : "未知错误";
-              new Notice(`连接失败：${msg}`);
-            } finally {
-              btn.setDisabled(false);
-              btn.setButtonText("测试连接");
-            }
-          }),
-      );
-
+    containerEl.createEl("h3", { text: "面板与刷新" });
     // Default open location
     new Setting(containerEl)
       .setName("默认打开位置")
@@ -133,7 +174,7 @@ export class CloudflareMonitorSettingTab extends PluginSettingTab {
       .setDesc("在 Obsidian 窗口右下角状态栏快速预览核心数据，点击可直接打开面板。")
       .addDropdown((dd) =>
         dd
-          .addOption("auto", "优先显示账单费用，否则显示请求数")
+          .addOption("auto", "自动 · 账单优先")
           .addOption("requests", "始终显示总请求数")
           .addOption("billing", "始终显示账单费用")
           .addOption("hidden", "隐藏状态栏项")
@@ -145,12 +186,14 @@ export class CloudflareMonitorSettingTab extends PluginSettingTab {
           }),
       );
 
-    // Snapshot export path
+    containerEl.createEl("h3", { text: "快照与用量" });
     new Setting(containerEl)
       .setName("日报快照保存路径")
-      .setDesc("点击面板右上角「导出快照」按钮时写入的笔记路径，支持 {{date}} 占位符（例如：日志/Cloudflare-{{date}}.md）。")
+      .setDesc(
+        "点击面板右上角「导出快照」按钮时写入的笔记路径，支持 {{date}} 占位符（例如：日志/Cloudflare-{{date}}.md）。",
+      )
       .addText((text) => {
-        text.inputEl.style.width = "260px";
+        text.inputEl.addClass("cfm-path");
         text
           .setPlaceholder("Cloudflare 监控日报.md")
           .setValue(this.plugin.settings.snapshotPath)
@@ -160,16 +203,14 @@ export class CloudflareMonitorSettingTab extends PluginSettingTab {
           });
       });
 
-    containerEl.createEl("h3", { text: "Workers 套餐与额度参考" });
-
     new Setting(containerEl)
       .setName("Workers 套餐类型")
       .setDesc("仅用于面板内进度条展示，不会改动你的 Cloudflare 订阅。")
       .addDropdown((dd) =>
         dd
-          .addOption("unknown", "仅显示今日用量（无进度条）")
-          .addOption("free", "Free（每日 10 万次请求 / 100 部署）")
-          .addOption("paid", "Paid · Standard（每月 1000 万次请求 / 3000 万 ms CPU）")
+          .addOption("unknown", "仅显示今日用量")
+          .addOption("free", "Free · 每日额度")
+          .addOption("paid", "Paid · Standard 月度额度")
           .setValue(this.plugin.settings.workersPlan)
           .onChange(async (val) => {
             this.plugin.settings.workersPlan = val as Plan;
@@ -180,7 +221,7 @@ export class CloudflareMonitorSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("每月结算日 (UTC)")
-      .setDesc("仅 Paid · Standard 模式生效，填写你的 Cloudflare 账单周期起始日（1–28）。")
+      .setDesc("用于计算账单及 Paid 套餐的统计周期，范围为 1–28。")
       .addText((text) =>
         text
           .setPlaceholder("1")
@@ -191,17 +232,5 @@ export class CloudflareMonitorSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           }),
       );
-
-    containerEl.createEl("h3", { text: "推荐的只读 API Token 权限" });
-    const guide = containerEl.createDiv({ cls: "cfm-settings-guide" });
-    guide.createEl("p", {
-      text: "前往 Cloudflare Dashboard → Profile → API Tokens → Create Custom Token，勾选以下只读权限：",
-    });
-    const ul = guide.createEl("ul");
-    ul.createEl("li", { text: "Account → Account Settings → Read（必填：获取账号列表）" });
-    ul.createEl("li", { text: "Account → Account Analytics → Read（必填：查询流量、缓存、WAF、网站分析、Workers/DO）" });
-    ul.createEl("li", { text: "Account → Billing → Read（可选：显示当前账期 USD 费用与 R2/D1/KV 额度）" });
-    ul.createEl("li", { text: "Account → Workers → Metadata Read-only（可选：统计部署数与 DO 名称）" });
-    ul.createEl("li", { text: "Zone → Zone → Read（可选：显示域名名称并支持单域名切换）" });
   }
 }
